@@ -294,8 +294,10 @@ impl EewApp {
     fn apply_report(&mut self, r: EewReport, now: DateTime<Utc>) {
         let (id, serial) = (r.event_id.clone(), r.serial);
         let is_warning = r.is_warning;
+        let max_shindo = r.expected_max_shindo();
         let outcome = self.store.apply(r, now);
-        self.sound.on_eew(&outcome, is_warning, &self.config.sound);
+        self.sound
+            .on_eew(&outcome, is_warning, max_shindo, &self.config.sound);
         if wants_show(
             &self.behavior(),
             &self.config.window.popup,

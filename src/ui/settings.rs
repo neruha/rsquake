@@ -20,6 +20,7 @@ use lucide_icons::Icon;
 use crate::config::{Config, EewSource, GraphicsBackend, Location, RegionDisplay, SoundConfig};
 use crate::credits::CREDITS;
 use crate::eew::display::{MAX_SWITCH_SECS, MIN_SWITCH_SECS};
+use crate::eew::min_intensity::MinIntensity;
 use crate::eew::report::Upstream;
 use crate::net::LinkState;
 use crate::sound::{SoundCue, SoundPlayer};
@@ -51,7 +52,7 @@ const TOGGLE_SIZE: egui::Vec2 = vec2(40.0, 22.0);
 const FIELD_W: f32 = 280.0;
 const SLIDER_W: f32 = 170.0;
 /// スライダーの右に出す値の幅 (値が変わっても位置が動かないよう固定する)
-const VALUE_W: f32 = 52.0;
+const VALUE_W: f32 = 68.0;
 /// アイコンと 2 文字のボタン (試聴、消去) の幅
 const BUTTON_W: f32 = 80.0;
 /// 接続の状態を出す幅
@@ -761,6 +762,20 @@ fn sound_page(ui: &mut Ui, config: &mut Config, sound: &mut SoundPlayer) -> bool
         ) {
             config.sound.volume = ((percent / 100.0) as f32).clamp(0.0, 1.0);
             sound.set_volume(config.sound.volume);
+            changed = true;
+        }
+    });
+
+    section(ui, "鳴らす条件", "", |rows| {
+        let mut index = f64::from(config.sound.min_intensity.index());
+        if rows.slider_row(
+            "鳴らす最小の予想最大震度",
+            "予想最大震度がこの震度以上の報で鳴らします。震度 1 ならすべて鳴ります。予想最大震度が分からない報は、見逃さないよう震度に関わらず鳴らします。試聴はこの条件に関わらず鳴ります。",
+            &mut index,
+            f64::from(MinIntensity::MIN_INDEX)..=f64::from(MinIntensity::MAX_INDEX),
+            |v| format!("震度 {}", MinIntensity::from_index(v as u8).label()),
+        ) {
+            config.sound.min_intensity = MinIntensity::from_index(index as u8);
             changed = true;
         }
     });

@@ -1,6 +1,7 @@
 pub mod area_table;
 pub mod display;
 pub mod expiry;
+pub mod min_intensity;
 pub mod report;
 pub mod store;
 pub mod summary;

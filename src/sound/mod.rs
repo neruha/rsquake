@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use rodio::Source;
 
 use crate::config::SoundConfig;
+use crate::eew::report::Shindo;
 use crate::eew::store::ApplyOutcome;
 
 const FORECAST: &[u8] = include_bytes!("../../assets/sounds/eew_forecast.mp3");
@@ -92,8 +93,17 @@ impl SoundPlayer {
         p
     }
 
-    pub fn on_eew(&mut self, outcome: &ApplyOutcome, is_warning: bool, cfg: &SoundConfig) {
-        self.start(policy::cue_for_eew(outcome, is_warning), cfg, false);
+    /// `max_shindo` はこの報の予想最大震度 (電文に無ければ `None`)。
+    pub fn on_eew(
+        &mut self,
+        outcome: &ApplyOutcome,
+        is_warning: bool,
+        max_shindo: Option<Shindo>,
+        cfg: &SoundConfig,
+    ) {
+        let cue = policy::cue_for_eew(outcome, is_warning)
+            .filter(|_| policy::passes_intensity(cfg, max_shindo));
+        self.start(cue, cfg, false);
     }
 
     /// 設定画面の試聴。項目がオフでも、音量が 0 でなければ鳴らす。

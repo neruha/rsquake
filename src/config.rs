@@ -5,6 +5,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::eew::min_intensity::MinIntensity;
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Config {
@@ -197,7 +199,7 @@ pub enum RegionDisplay {
     Summary,
 }
 
-/// 効果音。音源は同梱の 5 つに固定し、ここでは音ごとのオンオフと全体音量だけを持つ。
+/// 効果音。音源は同梱のものに固定し、ここでは音ごとのオンオフ、鳴らす最小の震度、全体音量を持つ。
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct SoundConfig {
@@ -205,6 +207,8 @@ pub struct SoundConfig {
     pub volume: f32,
     pub eew_forecast: bool,
     pub eew_warning: bool,
+    /// 予想最大震度がこれ以上のときだけ鳴らす。既定は震度 1 (すべて鳴らす)
+    pub min_intensity: MinIntensity,
 }
 
 impl SoundConfig {
@@ -220,6 +224,7 @@ impl Default for SoundConfig {
             volume: 0.8,
             eew_forecast: true,
             eew_warning: true,
+            min_intensity: MinIntensity::default(),
         }
     }
 }
@@ -478,6 +483,10 @@ mod tests {
         assert!((c.sound.volume - 0.25).abs() < 1e-6);
         assert!(!c.sound.eew_forecast);
         assert!(c.sound.eew_warning, "書かなかった項目は既定値");
+        assert_eq!(c.sound.min_intensity, MinIntensity::default());
+
+        let c: Config = toml::from_str("[sound]\nmin_intensity = \"5-\"\n").unwrap();
+        assert_eq!(c.sound.min_intensity.label(), "5弱");
 
         let back: Config = toml::from_str(&toml::to_string_pretty(&c).unwrap()).unwrap();
         assert_eq!(back.sound, c.sound);
