@@ -778,18 +778,11 @@ fn sound_page(ui: &mut Ui, config: &mut Config, sound: &mut SoundPlayer) -> bool
             config.sound.min_intensity = MinIntensity::from_index(index as u8);
             changed = true;
         }
-        let title = "予想最大震度が不明な報も含める";
-        let control_w = rows.ui.spacing().interact_size.y;
-        changed |= rows.row(title, "", control_w, |ui| {
-            let response = ui
-                .add(egui::Checkbox::without_text(
-                    &mut config.sound.include_unknown_intensity,
-                ))
-                .on_hover_cursor(CursorIcon::PointingHand);
-            ui.ctx()
-                .accesskit_node_builder(response.id, |node| node.set_label(title));
-            response.changed()
-        });
+        changed |= rows.toggle_row(
+            "予想最大震度が不明な報も含める",
+            "",
+            &mut config.sound.include_unknown_intensity,
+        );
     });
 
     section(ui, "鳴らす音", "", |rows| {
