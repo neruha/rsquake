@@ -199,7 +199,7 @@ pub enum RegionDisplay {
     Summary,
 }
 
-/// 効果音。音源は同梱のものに固定し、ここでは音ごとのオンオフ、鳴らす最小の震度、全体音量を持つ。
+/// 効果音の種類、鳴らす条件、全体音量。音源は同梱のものに固定する。
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct SoundConfig {
@@ -207,8 +207,10 @@ pub struct SoundConfig {
     pub volume: f32,
     pub eew_forecast: bool,
     pub eew_warning: bool,
-    /// 予想最大震度がこれ以上のときだけ鳴らす。既定は震度 1 (すべて鳴らす)
+    /// 予想最大震度が分かる報に適用する下限。震度 1 では下限を設けない。
     pub min_intensity: MinIntensity,
+    /// 予想最大震度が不明な報も鳴らす条件に含める。
+    pub include_unknown_intensity: bool,
 }
 
 impl SoundConfig {
@@ -225,6 +227,7 @@ impl Default for SoundConfig {
             eew_forecast: true,
             eew_warning: true,
             min_intensity: MinIntensity::default(),
+            include_unknown_intensity: true,
         }
     }
 }
@@ -487,6 +490,15 @@ mod tests {
 
         let c: Config = toml::from_str("[sound]\nmin_intensity = \"5-\"\n").unwrap();
         assert_eq!(c.sound.min_intensity.label(), "5弱");
+        assert!(
+            c.sound.include_unknown_intensity,
+            "既存の設定でも不明な報を含める"
+        );
+
+        let c: Config =
+            toml::from_str("[sound]\nmin_intensity = \"5-\"\ninclude_unknown_intensity = false\n")
+                .unwrap();
+        assert!(!c.sound.include_unknown_intensity);
 
         let back: Config = toml::from_str(&toml::to_string_pretty(&c).unwrap()).unwrap();
         assert_eq!(back.sound, c.sound);

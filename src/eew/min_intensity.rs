@@ -8,7 +8,7 @@ use super::report::{EewReport, Shindo};
 
 /// 鳴らす (通知する) 最小の予想最大震度。選べるのは震度 1〜7。
 ///
-/// 震度 1 は「すべて」で、震度 0 の予想も含める (条件なしと同じ)。
+/// 震度 1 は、震度 0 の予想も含む既知の震度すべてを通す。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MinIntensity(Shindo);
 
@@ -44,16 +44,16 @@ impl MinIntensity {
         self.0.label()
     }
 
-    /// 予想最大震度が条件を満たすか。不明 (`None`) は見逃しを避けるため満たす。
-    pub fn admits(self, max: Option<Shindo>) -> bool {
+    /// 予想最大震度が条件を満たすか。不明 (`None`) の扱いは下限と別に指定する。
+    pub fn admits(self, max: Option<Shindo>, include_unknown: bool) -> bool {
         match max {
-            None => true,
+            None => include_unknown,
             Some(m) => self.0 <= Shindo::ONE || m >= self.0,
         }
     }
 
-    pub fn admits_report(self, report: &EewReport) -> bool {
-        self.admits(report.expected_max_shindo())
+    pub fn admits_report(self, report: &EewReport, include_unknown: bool) -> bool {
+        self.admits(report.expected_max_shindo(), include_unknown)
     }
 }
 
@@ -98,29 +98,31 @@ mod tests {
     }
 
     #[test]
-    fn default_admits_everything() {
+    fn default_admits_all_known_intensities() {
         let m = MinIntensity::default();
-        assert!(m.admits(Some(s("0"))));
-        assert!(m.admits(Some(s("1"))));
-        assert!(m.admits(Some(s("7"))));
-        assert!(m.admits(None));
+        assert!(m.admits(Some(s("0")), false));
+        assert!(m.admits(Some(s("1")), false));
+        assert!(m.admits(Some(s("7")), false));
     }
 
     #[test]
     fn admits_at_or_above_the_threshold() {
         let m = MinIntensity::new(s("5-"));
-        assert!(!m.admits(Some(s("4"))));
-        assert!(m.admits(Some(s("5-"))));
-        assert!(m.admits(Some(s("5+"))));
-        assert!(m.admits(Some(s("7"))));
+        assert!(!m.admits(Some(s("4")), true));
+        assert!(m.admits(Some(s("5-")), true));
+        assert!(m.admits(Some(s("5+")), true));
+        assert!(m.admits(Some(s("7")), true));
         let m = MinIntensity::new(s("6+"));
-        assert!(!m.admits(Some(s("6-"))));
-        assert!(m.admits(Some(s("6+"))));
+        assert!(!m.admits(Some(s("6-")), true));
+        assert!(m.admits(Some(s("6+")), true));
     }
 
     #[test]
-    fn unknown_intensity_is_admitted() {
-        assert!(MinIntensity::new(s("7")).admits(None));
+    fn unknown_intensity_is_independent_of_the_threshold() {
+        for threshold in [MinIntensity::default(), MinIntensity::new(s("7"))] {
+            assert!(threshold.admits(None, true));
+            assert!(!threshold.admits(None, false));
+        }
     }
 
     #[test]

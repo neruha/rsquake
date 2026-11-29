@@ -33,10 +33,10 @@ pub fn cue_for_eew(outcome: &ApplyOutcome, is_warning: bool) -> Option<SoundCue>
     }
 }
 
-/// 予想最大震度が設定の条件を満たすか。不明なら鳴らす。
+/// 予想最大震度が設定の条件を満たすか。不明な場合も設定に従う。
 /// 通知側も同じ [`MinIntensity`](crate::eew::min_intensity::MinIntensity) で判定する。
 pub fn passes_intensity(cfg: &SoundConfig, max: Option<Shindo>) -> bool {
-    cfg.min_intensity.admits(max)
+    cfg.min_intensity.admits(max, cfg.include_unknown_intensity)
 }
 
 fn audible(cfg: &SoundConfig) -> bool {
@@ -190,5 +190,10 @@ mod tests {
         assert!(passes_intensity(&c, shindo("5-")));
         assert!(passes_intensity(&c, shindo("7")));
         assert!(passes_intensity(&c, None), "不明は見逃さない");
+
+        c.include_unknown_intensity = false;
+        assert!(!passes_intensity(&c, None));
+        assert!(!passes_intensity(&c, shindo("4")));
+        assert!(passes_intensity(&c, shindo("5-")));
     }
 }

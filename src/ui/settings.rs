@@ -770,7 +770,7 @@ fn sound_page(ui: &mut Ui, config: &mut Config, sound: &mut SoundPlayer) -> bool
         let mut index = f64::from(config.sound.min_intensity.index());
         if rows.slider_row(
             "鳴らす最小の予想最大震度",
-            "予想最大震度がこの震度以上の報で鳴らします。震度 1 ならすべて鳴ります。予想最大震度が分からない報は、見逃さないよう震度に関わらず鳴らします。試聴はこの条件に関わらず鳴ります。",
+            "震度 1 では、予想最大震度が分かっている報はすべて対象です。試聴は震度の設定に関わらず鳴ります。",
             &mut index,
             f64::from(MinIntensity::MIN_INDEX)..=f64::from(MinIntensity::MAX_INDEX),
             |v| format!("震度 {}", MinIntensity::from_index(v as u8).label()),
@@ -778,6 +778,18 @@ fn sound_page(ui: &mut Ui, config: &mut Config, sound: &mut SoundPlayer) -> bool
             config.sound.min_intensity = MinIntensity::from_index(index as u8);
             changed = true;
         }
+        let title = "予想最大震度が不明な報も含める";
+        let control_w = rows.ui.spacing().interact_size.y;
+        changed |= rows.row(title, "", control_w, |ui| {
+            let response = ui
+                .add(egui::Checkbox::without_text(
+                    &mut config.sound.include_unknown_intensity,
+                ))
+                .on_hover_cursor(CursorIcon::PointingHand);
+            ui.ctx()
+                .accesskit_node_builder(response.id, |node| node.set_label(title));
+            response.changed()
+        });
     });
 
     section(ui, "鳴らす音", "", |rows| {
