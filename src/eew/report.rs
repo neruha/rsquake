@@ -28,6 +28,20 @@ pub struct Shindo(u8);
 
 impl Shindo {
     const LABELS: [&'static str; 10] = ["0", "1", "2", "3", "4", "5弱", "5強", "6弱", "6強", "7"];
+    /// 設定ファイルに書く表記 (DMDATA と同じ)
+    const CODES: [&'static str; 10] = ["0", "1", "2", "3", "4", "5-", "5+", "6-", "6+", "7"];
+
+    pub const ONE: Self = Self(1);
+
+    /// 序数 (0〜9) から。範囲外は `None`。
+    pub fn from_index(i: u8) -> Option<Self> {
+        (usize::from(i) < Self::LABELS.len()).then_some(Self(i))
+    }
+
+    /// `parse` が読める表記 (`5-` など)。
+    pub fn code(self) -> &'static str {
+        Self::CODES[self.0 as usize]
+    }
 
     pub fn parse(s: &str) -> Option<Self> {
         let i = match s {
@@ -193,6 +207,11 @@ pub struct EewReport {
 }
 
 impl EewReport {
+    /// 予想最大震度。範囲の上端が「以上」や不明のときは下端を使う。電文に無ければ `None`。
+    pub fn expected_max_shindo(&self) -> Option<Shindo> {
+        self.intensity.as_ref()?.max_int.representative()
+    }
+
     pub fn from_telegram(t: EewTelegram) -> Result<Self, String> {
         if let Some(schema) = &t.schema
             && schema.kind != "eew-information"

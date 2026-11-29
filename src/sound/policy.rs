@@ -1,6 +1,7 @@
 //! 効果音を鳴らすかどうかの判定。出力装置は開かない。
 
 use crate::config::SoundConfig;
+use crate::eew::report::Shindo;
 use crate::eew::store::ApplyOutcome;
 
 /// 再生する音。並びが優先度（低い方から高い方）。
@@ -30,6 +31,12 @@ pub fn cue_for_eew(outcome: &ApplyOutcome, is_warning: bool) -> Option<SoundCue>
         ApplyOutcome::BecameWarning => Some(SoundCue::EewWarning),
         ApplyOutcome::Updated | ApplyOutcome::Canceled | ApplyOutcome::Rejected(_) => None,
     }
+}
+
+/// 予想最大震度が設定の条件を満たすか。不明なら鳴らす。
+/// 通知側も同じ [`MinIntensity`](crate::eew::min_intensity::MinIntensity) で判定する。
+pub fn passes_intensity(cfg: &SoundConfig, max: Option<Shindo>) -> bool {
+    cfg.min_intensity.admits(max)
 }
 
 fn audible(cfg: &SoundConfig) -> bool {
@@ -170,5 +177,18 @@ mod tests {
             cue_for_eew(&ApplyOutcome::Rejected("報数が古い"), true),
             None
         );
+    }
+
+    #[test]
+    fn intensity_threshold_filters_by_expected_max() {
+        let shindo = |s| Shindo::parse(s);
+        let mut c = cfg();
+        assert!(passes_intensity(&c, shindo("1")), "既定はすべて鳴る");
+        assert!(passes_intensity(&c, None));
+        c.min_intensity = crate::eew::min_intensity::MinIntensity::new(shindo("5-").unwrap());
+        assert!(!passes_intensity(&c, shindo("4")));
+        assert!(passes_intensity(&c, shindo("5-")));
+        assert!(passes_intensity(&c, shindo("7")));
+        assert!(passes_intensity(&c, None), "不明は見逃さない");
     }
 }
