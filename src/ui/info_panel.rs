@@ -24,13 +24,29 @@ const FORECAST_BAND: Color32 = Color32::from_rgb(0xe6, 0xcb, 0x00);
 const TEXT_SOFT: Color32 = Color32::from_rgb(0xd4, 0xd4, 0xd4);
 const LABEL: Color32 = Color32::from_rgb(0xf2, 0xf2, 0xf2);
 /// 幅に対して必要な高さ。
+/// 縮尺を `SCALE_STEP` 刻みにするので、高さもそれに合わせて下に余白が出ないようにする。
 pub fn height_for(width: f32) -> f32 {
-    width * DESIGN_H / DESIGN_W
+    step_down(width / DESIGN_W) * DESIGN_H
+}
+
+/// 縮尺の刻み。文字サイズは縮尺に比例するので、縮尺が連続的に変わると、
+/// リサイズのたびに別サイズのグリフがフォントアトラスに足されて膨らみ続ける。
+const SCALE_STEP: f32 = 0.05;
+
+/// `SCALE_STEP` 刻みに切り下げる (はみ出さないように)。
+fn step_down(s: f32) -> f32 {
+    // 浮動小数の誤差で 1 刻み下がらないよう、わずかに足してから切り下げる
+    ((s / SCALE_STEP + 1e-4).floor() * SCALE_STEP).max(SCALE_STEP)
+}
+
+/// パネルの縮尺。
+fn scale_for(rect: Rect) -> f32 {
+    step_down((rect.width() / DESIGN_W).min(rect.height() / DESIGN_H))
 }
 
 /// `position` は、複数のイベントがあるときの (表示中の番号, 全体の数)。
 pub fn show(ui: &Ui, rect: Rect, event: Option<&EewEvent>, position: Option<(usize, usize)>) {
-    let s = (rect.width() / DESIGN_W).min(rect.height() / DESIGN_H);
+    let s = scale_for(rect);
     // 高さに制限されて縮尺が小さい時も、横はパネル幅いっぱいまで使う (デザイン座標での幅)。
     let w = rect.width() / s;
     let origin = rect.min;
