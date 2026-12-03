@@ -132,6 +132,15 @@ impl Timing {
         target + self.lag()
     }
 
+    /// 時計が `delta_ms` だけ進められた (NTP のずれが変わった)。遅れも同じだけ足して、
+    /// 取りに行く現実の瞬間を変えない。そのままだと、時計が遅れていたパソコンでは
+    /// 補正した直後に公開前の画像を取りに行き、404 が続く。
+    pub fn shift(&mut self, delta_ms: i64) {
+        self.lag_ms = (self.lag_ms + delta_ms).clamp(DELAY_MIN_MS, LAG_MAX_MS);
+        self.last_404_ms = self.last_404_ms.map(|b| b + delta_ms);
+        self.streak = 0;
+    }
+
     /// 画像がまだ公開されていなかった。次からは遅れを増やす。
     pub fn on_not_found(&mut self) {
         self.last_404_ms = Some(self.lag_ms);
@@ -176,13 +185,23 @@ pub trait Source {
 /// 時計の差し替え口 (テスト用)。
 pub trait Clock {
     fn now(&self) -> DateTime<Utc>;
+
+    /// `now` に足している補正 (NTP のずれ)。変わったら公開遅延をずらす。
+    fn offset(&self) -> chrono::Duration {
+        chrono::Duration::zero()
+    }
 }
 
 pub struct SystemClock;
 
+/// パソコンの時計 (NTP で合わせていれば、そのずれを足したもの)。
 impl Clock for SystemClock {
     fn now(&self) -> DateTime<Utc> {
-        Utc::now()
+        crate::clock::now()
+    }
+
+    fn offset(&self) -> chrono::Duration {
+        crate::clock::offset()
     }
 }
 
@@ -311,6 +330,7 @@ pub async fn run<S: Source, C: Clock>(
     // 起動時の 1 回だけ latest.json を読み、公開遅延の初期値にする。
     // この要求も 1 秒 1 回の枠に入れるため、画像の要求は 1 秒あけて始める。
     let started = Instant::now();
+    let mut offset = clock.offset();
     let delay_ms = match timeout(REQUEST_TIMEOUT, source.latest()).await {
         Ok(Ok(latest)) => (clock.now() - latest).num_milliseconds(),
         Ok(Err(e)) => {
@@ -328,6 +348,16 @@ pub async fn run<S: Source, C: Clock>(
     let mut not_before = started + REQUEST_INTERVAL;
     let mut last: Option<DateTime<Utc>> = None;
     loop {
+        // 時計の補正が変わったら、同じだけ遅れをずらす
+        let o = clock.offset();
+        if o != offset {
+            timing.shift((o - offset).num_milliseconds());
+            offset = o;
+            tracing::info!(
+                "強震モニタ: 時計の補正に合わせて遅れを {} ms に",
+                timing.lag_ms()
+            );
+        }
         // 次の画像が公開される瞬間まで待つ。ただし要求の間は 1 秒以上あける
         let now = clock.now();
         let avail = timing.target(now);
@@ -649,6 +679,27 @@ mod tests {
         assert_eq!(Timing::new(-3_000).lag_ms(), 200);
         assert_eq!(Timing::new(1_500).lag_ms(), 1_500);
         assert_eq!(Timing::new(60_000).lag_ms(), 5_000);
+    }
+
+    #[test]
+    fn shift_follows_the_clock_correction() {
+        // 時計が 2.442 秒遅れていたパソコン: 起動時の遅れは下限に張り付く
+        let mut t = Timing::new(-1_400);
+        assert_eq!(t.lag_ms(), 200);
+        let now = utc(11, 0, 0, 0);
+        let before = t.due(t.target(now));
+        t.shift(2_442);
+        assert_eq!(t.lag_ms(), 2_642);
+        // 補正後の時計で見て、取りに行く現実の瞬間は変わらない
+        let corrected = now + chrono::Duration::milliseconds(2_442);
+        assert_eq!(
+            t.due(t.target(corrected)) - chrono::Duration::milliseconds(2_442),
+            before
+        );
+        t.shift(-5_000);
+        assert_eq!(t.lag_ms(), 200);
+        t.shift(60_000);
+        assert_eq!(t.lag_ms(), 10_000);
     }
 
     #[test]

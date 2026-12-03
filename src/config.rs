@@ -32,6 +32,25 @@ pub struct Config {
     pub update: UpdateConfig,
     pub window: WindowConfig,
     pub graphics: GraphicsConfig,
+    pub ntp: NtpConfig,
+}
+
+/// NTP での時刻合わせ。パソコンの時計は変えず、画面の時刻と EEW の計算にだけ使う。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct NtpConfig {
+    pub enabled: bool,
+    /// `host`、`host:port` または `[IPv6]:port`
+    pub server: String,
+}
+
+impl Default for NtpConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            server: "ntp.nict.jp".into(),
+        }
+    }
 }
 
 /// 描画のバックエンド。切り替えは再起動で効く。
@@ -260,6 +279,7 @@ impl Default for Config {
             update: UpdateConfig::default(),
             window: WindowConfig::default(),
             graphics: GraphicsConfig::default(),
+            ntp: NtpConfig::default(),
         }
     }
 }
@@ -519,6 +539,35 @@ mod tests {
         assert_eq!(c.saved_test_mode, Some(false));
         let text = toml::to_string_pretty(&c).unwrap();
         assert!(!text.contains("saved_test_mode"));
+    }
+
+    #[test]
+    fn ntp_defaults_on_and_roundtrips() {
+        let c: Config = toml::from_str(
+            "test_mode = true
+",
+        )
+        .unwrap();
+        assert_eq!(c.ntp, NtpConfig::default());
+        assert!(c.ntp.enabled);
+        assert_eq!(c.ntp.server, "ntp.nict.jp");
+        let c: Config = toml::from_str(
+            "[ntp]
+enabled = false
+",
+        )
+        .unwrap();
+        assert!(!c.ntp.enabled);
+        assert_eq!(c.ntp.server, "ntp.nict.jp", "書かなかった項目は既定値");
+        let c: Config = toml::from_str(
+            "[ntp]
+server = \"time.google.com\"
+",
+        )
+        .unwrap();
+        assert!(c.ntp.enabled);
+        let back: Config = toml::from_str(&toml::to_string_pretty(&c).unwrap()).unwrap();
+        assert_eq!(back.ntp, c.ntp);
     }
 
     #[test]

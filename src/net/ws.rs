@@ -337,7 +337,7 @@ where
                                 let first = std::mem::take(&mut first_report);
                                 if first
                                     && !opts.test_mode
-                                    && wolfx::is_stale(&r, chrono::Utc::now())
+                                    && wolfx::is_stale(&r, crate::clock::now())
                                 {
                                     tracing::info!(
                                         "{} 第{}報は古いので捨てる ({})",
