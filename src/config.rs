@@ -1,7 +1,7 @@
 //! 設定ファイル `rsquake/config.toml` の読み書き。置き場所は OS の設定ディレクトリ
 //! (Windows: `%APPDATA%`、macOS: `~/Library/Application Support`、Linux: `$XDG_CONFIG_HOME` または `~/.config`)。
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -315,37 +315,57 @@ impl Config {
     /// 読めなければ既定値。ファイルが無ければ既定値で作っておく。
     /// 読めないファイルは、あとで既定値に上書きされないよう別名で残す。
     fn load_file() -> Self {
-        let Some(path) = Self::path() else {
-            return Self::default();
-        };
-        match std::fs::read_to_string(&path) {
+        match Self::path() {
+            Some(path) => Self::load_from(&path),
+            None => Self::default(),
+        }
+    }
+
+    fn load_from(path: &Path) -> Self {
+        match std::fs::read_to_string(path) {
             Ok(s) => toml::from_str(&s).unwrap_or_else(|e| {
                 tracing::warn!("設定を読めないので既定値を使う: {e}");
-                let backup = path.with_file_name(format!(
-                    "config.broken-{}.toml",
-                    chrono::Local::now().format("%Y%m%d%H%M%S")
-                ));
-                match std::fs::copy(&path, &backup) {
-                    Ok(_) => tracing::warn!("読めない設定を {} に残した", backup.display()),
-                    Err(e) => tracing::warn!("読めない設定を残せない: {e}"),
-                }
+                Self::keep_broken(path);
                 Self::default()
             }),
-            Err(_) => {
+            // ファイルが無いときだけ新規インストールとして作る
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let mut c = Self::default();
                 // 新規インストールには、リリースノートを案内しない
                 c.update.last_notes_version = Some(env!("CARGO_PKG_VERSION").into());
-                if let Err(e) = c.save() {
+                if let Err(e) = c.save_to(path) {
                     tracing::warn!("設定を保存できない: {e}");
                 }
                 c
             }
+            // UTF-8 でない、権限が無い、ロックされているなど。ここでは上書きしない
+            Err(e) => {
+                tracing::warn!("設定を読めないので既定値を使う: {e}");
+                Self::keep_broken(path);
+                Self::default()
+            }
+        }
+    }
+
+    /// 読めない設定を `config.broken-<日時>.toml` に写しておく。
+    fn keep_broken(path: &Path) {
+        let backup = path.with_file_name(format!(
+            "config.broken-{}.toml",
+            chrono::Local::now().format("%Y%m%d%H%M%S")
+        ));
+        match std::fs::copy(path, &backup) {
+            Ok(_) => tracing::warn!("読めない設定を {} に残した", backup.display()),
+            Err(e) => tracing::warn!("読めない設定を残せない: {e}"),
         }
     }
 
     /// 一時ファイルに書いてから置き換える。途中で落ちても元のファイルは壊れない。
     pub fn save(&self) -> anyhow::Result<()> {
         let path = Self::path().ok_or_else(|| anyhow::anyhow!("設定の場所が分からない"))?;
+        self.save_to(&path)
+    }
+
+    fn save_to(&self, path: &Path) -> anyhow::Result<()> {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -360,7 +380,7 @@ impl Config {
             f.write_all(toml::to_string_pretty(&saved)?.as_bytes())?;
             f.sync_all()?;
         }
-        std::fs::rename(&tmp, &path)?;
+        std::fs::rename(&tmp, path)?;
         Ok(())
     }
 
@@ -404,6 +424,70 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 読めたファイルの中身と、別名で残したファイルの一覧。
+    fn broken_files(dir: &Path) -> Vec<Vec<u8>> {
+        let mut v: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| {
+                p.file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .starts_with("config.broken-")
+            })
+            .map(|p| std::fs::read(p).unwrap())
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn missing_file_creates_default_config() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rsquake").join("config.toml");
+        let c = Config::load_from(&path);
+        assert_eq!(
+            c.update.last_notes_version.as_deref(),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
+        let saved: Config = toml::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved, c);
+        assert!(broken_files(path.parent().unwrap()).is_empty());
+    }
+
+    #[test]
+    fn non_utf8_file_is_kept_and_not_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        // Shift_JIS の「東京」
+        let bytes =
+            b"[location]\nname = \"\x93\x8c\x8b\x9e\"\nlatitude = 35.68\nlongitude = 139.76\n"
+                .to_vec();
+        std::fs::write(&path, &bytes).unwrap();
+        let c = Config::load_from(&path);
+        assert_eq!(c.location, None);
+        assert_eq!(
+            c.update.last_notes_version, None,
+            "新規インストール扱いにしない"
+        );
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            bytes,
+            "元のファイルは上書きしない"
+        );
+        assert_eq!(broken_files(dir.path()), vec![bytes]);
+    }
+
+    #[test]
+    fn invalid_toml_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "location = [").unwrap();
+        let c = Config::load_from(&path);
+        assert_eq!(c.location, None);
+        assert_eq!(broken_files(dir.path()), vec![b"location = [".to_vec()]);
+    }
 
     #[test]
     fn partial_toml_uses_defaults() {

@@ -169,6 +169,8 @@ pub struct SettingsWindow {
     /// 「今すぐ同期」(NTP) が押された。呼び出し側が頼んで、false に戻す
     pub request_ntp_sync: bool,
     tab: Tab,
+    /// 前のフレームで描いたページ。`tab` と違えばページが切り替わった
+    shown_tab: Tab,
     /// 全文を開いているクレジットの添字
     opened_license: Option<usize>,
     /// 入力中の文字。窓を開いたときに設定から作り、閉じたら捨てる
@@ -204,6 +206,64 @@ impl Buffers {
             lon: loc.map(|l| l.longitude.to_string()).unwrap_or_default(),
         }
     }
+
+    /// 入力中の値のうち、正しいものを設定へ反映する。変わったら `true`。
+    /// 入力欄は離れたときに反映するが、ページを切り替えたり窓を閉じたりすると
+    /// 入力欄が描かれず「離れた」ことが分からないので、そのときにまとめて反映する。
+    fn commit(&mut self, config: &mut Config) -> bool {
+        let mut changed = false;
+        changed |= commit_text(&mut self.server, &mut config.server, parse_proxy_url);
+        changed |= commit_text(
+            &mut self.test_server,
+            &mut config.test_server,
+            parse_proxy_url,
+        );
+        changed |= commit_text(&mut self.wolfx_url, &mut config.wolfx.url, parse_wolfx_url);
+        changed |= commit_text(
+            &mut self.wolfx_test_url,
+            &mut config.wolfx.test_url,
+            parse_wolfx_url,
+        );
+        changed |= commit_text(
+            &mut self.ntp_server,
+            &mut config.ntp.server,
+            ntp::parse_server,
+        );
+        // 触っていない地点は、そのまま (ファイルに書かれた形を直さない)
+        let saved = Self::from_config(config);
+        let untouched =
+            self.loc_name == saved.loc_name && self.lat == saved.lat && self.lon == saved.lon;
+        if !untouched
+            && let Ok(loc) = parse_location(&self.loc_name, &self.lat, &self.lon)
+            && config.location != loc
+        {
+            config.location = loc;
+            changed = true;
+        }
+        changed
+    }
+}
+
+/// 入力中の文字 `text` を `parse` で検証し、通れば `target` へ反映する。変わったら `true`。
+/// 不正なら設定は変えない。触っていない (`target` と同じ) ときは何もしない。
+fn commit_text(
+    text: &mut String,
+    target: &mut String,
+    parse: fn(&str) -> Result<String, &'static str>,
+) -> bool {
+    if text == target {
+        return false;
+    }
+    let Ok(v) = parse(text) else {
+        return false;
+    };
+    // 前後の空白などを落とした形に直す
+    text.clone_from(&v);
+    if *target == v {
+        return false;
+    }
+    *target = v;
+    true
 }
 
 impl SettingsWindow {
@@ -220,10 +280,10 @@ impl SettingsWindow {
         ntp: NtpView,
     ) -> bool {
         if !self.open {
-            // 閉じたら編集中の文字は捨てる (次に開いたとき設定から作り直す)
-            self.buf = None;
+            // 歯車などで外から閉じられた。編集中の文字は反映してから捨てる
+            // (次に開いたとき設定から作り直す)
             self.had_focus = false;
-            return false;
+            return self.buf.take().is_some_and(|mut buf| buf.commit(config));
         }
         let mut buf = self
             .buf
@@ -268,6 +328,11 @@ impl SettingsWindow {
                 let body = Rect::from_min_max(pos2(side.max.x, header.max.y), rect.max);
 
                 self.sidebar(ui, side, graphics.active);
+                // ページを切り替えると前のページの入力欄は描かれないので、ここで反映する
+                if self.tab != self.shown_tab {
+                    changed |= buf.commit(config);
+                    self.shown_tab = self.tab;
+                }
                 close |= self.header(ui, header);
 
                 let mut page = ui.new_child(
@@ -332,6 +397,7 @@ impl SettingsWindow {
 
         self.had_focus = ctx.memory(|m| m.focused().is_some());
         if close {
+            changed |= buf.commit(config);
             self.open = false;
             self.had_focus = false;
         } else {
@@ -1543,17 +1609,7 @@ impl Rows<'_> {
             FIELD_W,
             |ui| field(ui, "field", text, FIELD_W, "", true),
         );
-        if resp.lost_focus()
-            && let Ok(v) = parse(text)
-        {
-            // 前後の空白などを落とした形に直す
-            text.clone_from(&v);
-            if *target != v {
-                *target = v;
-                return true;
-            }
-        }
-        false
+        resp.lost_focus() && commit_text(text, target, parse)
     }
 
     /// いまの接続先と、その状態。
@@ -2010,6 +2066,61 @@ mod tests {
         assert!(parse_wolfx_url("https://x").is_err());
         assert!(parse_wolfx_url("wss://").is_err());
         assert!(parse_wolfx_url("wss:///x").is_err());
+    }
+
+    #[test]
+    fn commit_applies_valid_edits() {
+        let mut config = Config::default();
+        let mut buf = Buffers::from_config(&config);
+        assert!(!buf.commit(&mut config), "触っていなければ変えない");
+
+        buf.lat = "35.68".into();
+        buf.lon = " 139.76".into();
+        buf.wolfx_url = " wss://x.example/e ".into();
+        buf.ntp_server = " time.example:1123 ".into();
+        assert!(buf.commit(&mut config));
+        assert_eq!(config.ntp.server, "time.example:1123");
+        let l = config.location.clone().unwrap();
+        assert_eq!(
+            (l.name.as_str(), l.latitude, l.longitude),
+            ("指定地点", 35.68, 139.76)
+        );
+        assert_eq!(config.wolfx.url, "wss://x.example/e");
+        assert_eq!(buf.wolfx_url, "wss://x.example/e", "入力欄も整えた形に直す");
+        assert!(!buf.commit(&mut config), "二度目は変わらない");
+    }
+
+    #[test]
+    fn commit_ignores_invalid_edits() {
+        let mut config = Config {
+            location: parse_location("東京", "35.68", "139.76").unwrap(),
+            ..Config::default()
+        };
+        let before = config.clone();
+        let mut buf = Buffers::from_config(&config);
+        buf.lat = "北緯".into();
+        buf.server = "http://x".into();
+        buf.ntp_server = "ntp://x".into();
+        assert!(!buf.commit(&mut config));
+        assert_eq!(config, before);
+    }
+
+    #[test]
+    fn commit_keeps_untouched_values_as_written() {
+        // ファイルに整っていない形で書かれていても、触らなければ書き換えない
+        let mut config = Config {
+            server: "ws://localhost:3000/".into(),
+            location: Some(crate::config::Location {
+                name: " 東京 ".into(),
+                latitude: 35.68,
+                longitude: 139.76,
+            }),
+            ..Config::default()
+        };
+        let before = config.clone();
+        let mut buf = Buffers::from_config(&config);
+        assert!(!buf.commit(&mut config));
+        assert_eq!(config, before);
     }
 
     #[test]

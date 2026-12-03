@@ -114,12 +114,11 @@ fn main() -> eframe::Result {
     let replaying = !args.replay.is_empty();
     let kmoni_enabled = !args.no_kmoni;
     let stations = Arc::new(StationList::bundled());
-    // Wolfx の区域名 → code。地図データから 1 回だけ作る
-    let region_codes = Arc::new(
-        Topo::parse(include_bytes!("../assets/geojson/eew-prefregion.json"))
-            .expect("同梱の地図が読めない")
-            .region_name_to_code(),
-    );
+    // 地図データは 1 回だけパースし、区域名 → code を作ったあと地図の描画に渡す
+    let topo = Topo::parse(include_bytes!("../assets/geojson/eew-prefregion.json"))
+        .expect("同梱の地図が読めない");
+    // Wolfx の区域名 → code
+    let region_codes = Arc::new(topo.region_name_to_code());
 
     // srev の再生は、強震モニタの取得と電文のリプレイの代わりには使えない (時間軸が別になる)
     #[cfg(feature = "srev")]
@@ -145,9 +144,20 @@ fn main() -> eframe::Result {
         .with_title("RSQuake")
         .with_inner_size([1440.0, 860.0])
         .with_min_inner_size([1000.0, 640.0]);
-    // タスクバー / Dock 以外 (Windows のタイトルバー、Linux) で使われるウィンドウアイコン
-    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon/icon.png")) {
+    // Windows のタイトルバーと Linux で使われるウィンドウアイコン。eframe は終了まで
+    // この画像を持つので、1024px (4MB) ではなく 256px を使う
+    #[cfg(not(target_os = "macos"))]
+    if let Ok(icon) =
+        eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon/icon-256.png"))
+    {
         viewport = viewport.with_icon(icon);
+    }
+    // macOS は .app の icns に任せる。実行時に設定すると、AppKit が Dock 用に
+    // 大きな画像 (約 36〜46MB) を作って持ち続ける。空の IconData なら何も設定しない
+    // (.app を通さない `cargo run` では Dock が汎用のアイコンになる)
+    #[cfg(target_os = "macos")]
+    {
+        viewport = viewport.with_icon(Arc::new(egui::IconData::default()));
     }
     let mut options = eframe::NativeOptions {
         viewport,
@@ -204,6 +214,7 @@ fn main() -> eframe::Result {
                 clock,
                 supervisor,
                 launch,
+                topo,
             )))
         }),
     );

@@ -50,6 +50,8 @@ const BACKGROUND_TICK: Duration = Duration::from_millis(500);
 
 /// 1 回の再描画で、予報円などが動いてよい画面上の距離 (ポイント)
 const EEW_STEP_PX: f32 = 0.5;
+/// egui に渡すテクスチャの一辺の上限。フォントアトラスの大きさを抑える。
+const MAX_TEXTURE_SIDE: usize = 4096;
 
 /// 地図の動きの速さ (ポイント/秒) から、次の再描画までの間隔を決める。
 fn eew_repaint_interval(px_per_sec: f32) -> Duration {
@@ -170,6 +172,7 @@ impl EewApp {
         clock: Option<SimClock>,
         ws: Option<WsSupervisor>,
         launch: graphics::Launch,
+        topo: Topo,
     ) -> Self {
         theme::install(&cc.egui_ctx);
         let active = cc
@@ -200,9 +203,8 @@ impl EewApp {
         if update_enabled && config.update.check {
             update.start_check(&config, &cc.egui_ctx);
         }
-        let topo = Topo::parse(include_bytes!("../assets/geojson/eew-prefregion.json"))
-            .expect("同梱の地図が読めない");
         let map = MapView::new(&topo);
+        drop(topo);
         let ntp = clock.is_none().then(|| NtpClient::start(&config.ntp));
         let tray = (config.window.resident && tray::SUPPORTED)
             .then(|| Tray::new(&cc.egui_ctx, false))
@@ -670,6 +672,16 @@ impl eframe::App for EewApp {
         if let Some(g) = self.graphics.guard.take() {
             g.disarm();
         }
+    }
+
+    /// フォントアトラスの上限を 4096 にする (既定は GPU の上限で、8192 だと最大 256MB になる)。
+    /// 4096 なら 64MB で頭打ちになり、2048 ほど作り直しが頻繁にならない。
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        raw_input.max_texture_side = Some(
+            raw_input
+                .max_texture_side
+                .map_or(MAX_TEXTURE_SIDE, |n| n.min(MAX_TEXTURE_SIDE)),
+        );
     }
 
     /// ウィンドウが隠れていても呼ばれる。受信の取り込みなど、止めてはいけない処理はここに置く。
