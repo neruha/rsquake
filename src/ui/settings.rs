@@ -23,6 +23,7 @@ use crate::eew::display::{MAX_SWITCH_SECS, MIN_SWITCH_SECS};
 use crate::eew::min_intensity::MinIntensity;
 use crate::eew::report::Upstream;
 use crate::net::LinkState;
+use crate::net::ntp::{self, NtpStatus};
 use crate::sound::{SoundCue, SoundPlayer};
 use crate::ui::theme;
 use crate::update::{self, Phase, UpdateInfo};
@@ -138,6 +139,12 @@ pub struct UpdateView<'a> {
     pub current: &'a semver::Version,
 }
 
+/// 接続のページに出す、NTP の状態。
+pub struct NtpView {
+    /// srev の再生中 (時刻合わせを使わない) は `None`
+    pub status: Option<NtpStatus>,
+}
+
 /// 表示のページに出す、描画の状態。
 #[derive(Clone, Copy)]
 pub struct GraphicsView<'a> {
@@ -159,6 +166,8 @@ pub struct SettingsWindow {
     pub request_apply: bool,
     /// 描画方式を変えて「再起動」が押された。呼び出し側が起動し直して、false に戻す
     pub request_restart: bool,
+    /// 「今すぐ同期」(NTP) が押された。呼び出し側が頼んで、false に戻す
+    pub request_ntp_sync: bool,
     tab: Tab,
     /// 前のフレームで描いたページ。`tab` と違えばページが切り替わった
     shown_tab: Tab,
@@ -177,6 +186,7 @@ struct Buffers {
     test_server: String,
     wolfx_url: String,
     wolfx_test_url: String,
+    ntp_server: String,
     loc_name: String,
     lat: String,
     lon: String,
@@ -190,6 +200,7 @@ impl Buffers {
             test_server: c.test_server.clone(),
             wolfx_url: c.wolfx.url.clone(),
             wolfx_test_url: c.wolfx.test_url.clone(),
+            ntp_server: c.ntp.server.clone(),
             loc_name: loc.map(|l| l.name.clone()).unwrap_or_default(),
             lat: loc.map(|l| l.latitude.to_string()).unwrap_or_default(),
             lon: loc.map(|l| l.longitude.to_string()).unwrap_or_default(),
@@ -212,6 +223,11 @@ impl Buffers {
             &mut self.wolfx_test_url,
             &mut config.wolfx.test_url,
             parse_wolfx_url,
+        );
+        changed |= commit_text(
+            &mut self.ntp_server,
+            &mut config.ntp.server,
+            ntp::parse_server,
         );
         // 触っていない地点は、そのまま (ファイルに書かれた形を直さない)
         let saved = Self::from_config(config);
@@ -252,6 +268,7 @@ fn commit_text(
 
 impl SettingsWindow {
     /// 設定が変わったら `true` (呼び出し側が保存する)。
+    #[allow(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
         ctx: &Context,
@@ -260,6 +277,7 @@ impl SettingsWindow {
         link: LinkInfo,
         update: UpdateView<'_>,
         graphics: GraphicsView<'_>,
+        ntp: NtpView,
     ) -> bool {
         if !self.open {
             // 歯車などで外から閉じられた。編集中の文字は反映してから捨てる
@@ -338,6 +356,13 @@ impl SettingsWindow {
                                 ui.push_id(self.tab, |ui| match self.tab {
                                     Tab::Connection => {
                                         changed |= connection_page(ui, config, &mut buf, link);
+                                        changed |= ntp_section(
+                                            ui,
+                                            config,
+                                            &mut buf,
+                                            &ntp,
+                                            &mut self.request_ntp_sync,
+                                        );
                                     }
                                     Tab::Display => {
                                         changed |= display_page(
@@ -607,6 +632,87 @@ fn connection_page(ui: &mut Ui, config: &mut Config, buf: &mut Buffers, link: Li
         });
     }
     changed
+}
+
+fn ntp_section(
+    ui: &mut Ui,
+    config: &mut Config,
+    buf: &mut Buffers,
+    view: &NtpView,
+    request_sync: &mut bool,
+) -> bool {
+    let mut changed = false;
+    section(
+        ui,
+        "時刻合わせ",
+        "パソコンの時計そのものは変えず、このアプリの時刻だけを合わせます。",
+        |rows| {
+            changed |= rows.toggle_row(
+                "NTP で時刻を合わせる",
+                "パソコンの時計がずれていても、画面の時刻と揺れの到達までの時間を正しく出します。1 時間ごとに合わせ直します。",
+                &mut config.ntp.enabled,
+            );
+            rows.disabled_unless(config.ntp.enabled, |rows| {
+                changed |= rows.text_row(
+                    "NTP サーバー",
+                    "ホスト名、または ホスト名:ポート の形で入力します。",
+                    &mut buf.ntp_server,
+                    &mut config.ntp.server,
+                    ntp::parse_server,
+                );
+            });
+            let Some(status) = &view.status else {
+                rows.note("リプレイの再生中は、時刻合わせを使いません。");
+                return;
+            };
+            let (icon, color, text) = ntp_status_text(config.ntp.enabled, status);
+            let can_sync = config.ntp.enabled && !status.syncing;
+            rows.status_row(icon, color, &text, 120.0, |ui| {
+                if ui
+                    .add_enabled(can_sync, icon_text_button(Icon::RefreshCw, "今すぐ同期"))
+                    .clicked()
+                {
+                    *request_sync = true;
+                }
+            });
+        },
+    );
+    changed
+}
+
+fn ntp_status_text(enabled: bool, s: &NtpStatus) -> (Icon, Color32, String) {
+    if !enabled {
+        return (
+            Icon::Info,
+            theme::TEXT_MUTED,
+            "オフです。パソコンの時計をそのまま使います。".into(),
+        );
+    }
+    let last = s.last.as_ref().map(|l| {
+        format!(
+            "ずれ {:+.3} 秒を補正しています ({} に同期)",
+            l.offset.num_milliseconds() as f64 / 1000.0,
+            l.at.with_timezone(&chrono::Local).format("%H:%M:%S"),
+        )
+    });
+    match (s.syncing, &s.error, last) {
+        (true, _, _) => (Icon::RefreshCw, theme::TEXT_MUTED, "同期しています".into()),
+        (false, Some(e), Some(last)) => (
+            Icon::TriangleAlert,
+            theme::WARNING,
+            format!(
+                "同期できませんでした: {e}
+前回の{last}"
+            ),
+        ),
+        (false, Some(e), None) => (
+            Icon::TriangleAlert,
+            theme::WARNING,
+            format!("同期できませんでした: {e}"),
+        ),
+        (false, None, Some(last)) => (Icon::Check, theme::OK, last),
+        (false, None, None) => (Icon::Info, theme::TEXT_MUTED, "まだ同期していません".into()),
+    }
 }
 
 fn display_page(
@@ -1971,7 +2077,9 @@ mod tests {
         buf.lat = "35.68".into();
         buf.lon = " 139.76".into();
         buf.wolfx_url = " wss://x.example/e ".into();
+        buf.ntp_server = " time.example:1123 ".into();
         assert!(buf.commit(&mut config));
+        assert_eq!(config.ntp.server, "time.example:1123");
         let l = config.location.clone().unwrap();
         assert_eq!(
             (l.name.as_str(), l.latitude, l.longitude),
@@ -1992,6 +2100,7 @@ mod tests {
         let mut buf = Buffers::from_config(&config);
         buf.lat = "北緯".into();
         buf.server = "http://x".into();
+        buf.ntp_server = "ntp://x".into();
         assert!(!buf.commit(&mut config));
         assert_eq!(config, before);
     }

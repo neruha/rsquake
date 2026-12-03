@@ -1,4 +1,5 @@
 pub mod kmoni;
+pub mod ntp;
 pub mod ws;
 
 use crate::eew::report::{Incoming, Upstream};

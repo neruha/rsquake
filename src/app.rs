@@ -22,13 +22,14 @@ use crate::geo::topo::Topo;
 use crate::geo::travel_time::TravelTimeTable;
 use crate::graphics::{self, StartupGuard};
 use crate::net::kmoni::KmoniEvent;
+use crate::net::ntp::NtpClient;
 use crate::net::ws::WsSupervisor;
 use crate::net::{LinkState, NetEvent};
 use crate::resident::tray::{self, Tray, TrayAction};
 use crate::resident::{AutoShow, Behavior, WindowState, wants_show};
 use crate::sound::SoundPlayer;
 use crate::ui::map::{MapEvent, MapView, Overlays, StationLayer};
-use crate::ui::settings::{GraphicsView, LinkInfo, SettingsWindow, UpdateView};
+use crate::ui::settings::{GraphicsView, LinkInfo, NtpView, SettingsWindow, UpdateView};
 use crate::ui::status::{KmoniStatus, Status};
 use crate::ui::update_popup::{PopupAction, UpdatePopup};
 use crate::ui::{arrival_panel, info_panel, intensity_panel, status, theme};
@@ -104,6 +105,8 @@ pub struct EewApp {
     clock: Option<SimClock>,
     /// EEW の受信スレッド。リプレイ中は無い。受信元を変えたらつなぎ直す
     ws: Option<WsSupervisor>,
+    /// NTP での時刻合わせ。srev の再生中 (時計をテストサーバーとそろえる) は無い
+    ntp: Option<NtpClient>,
     update: Updater,
     /// トレイ。常駐の設定がオンで、この OS で作れたときだけある
     tray: Option<Tray>,
@@ -202,6 +205,7 @@ impl EewApp {
         }
         let map = MapView::new(&topo);
         drop(topo);
+        let ntp = clock.is_none().then(|| NtpClient::start(&config.ntp));
         let tray = (config.window.resident && tray::SUPPORTED)
             .then(|| Tray::new(&cc.egui_ctx, false))
             .flatten();
@@ -228,6 +232,7 @@ impl EewApp {
             sound: SoundPlayer::new(),
             clock,
             ws,
+            ntp,
             update,
             tray,
             auto_show: AutoShow::default(),
@@ -256,7 +261,7 @@ impl EewApp {
     }
 
     fn now(&self) -> DateTime<Utc> {
-        self.clock.map_or_else(Utc::now, |c| c.now())
+        self.clock.map_or_else(crate::clock::now, |c| c.now())
     }
 
     fn drain(&mut self) {
@@ -857,6 +862,9 @@ impl eframe::App for EewApp {
             active: &self.graphics.active,
             dx12_available: self.graphics.dx12_available,
         };
+        let ntp_view = NtpView {
+            status: self.ntp.as_ref().map(NtpClient::status),
+        };
 
         let settings_changed = self.settings.show(
             ui.ctx(),
@@ -865,6 +873,7 @@ impl eframe::App for EewApp {
             link,
             update_view,
             graphics_view,
+            ntp_view,
         );
         if std::mem::take(&mut self.settings.request_restart) {
             self.save_config();
@@ -882,6 +891,11 @@ impl eframe::App for EewApp {
             // (自動で適用する設定のときは、確認が済んだらそのまま適用する)
             self.update.apply_requested = self.config.update.auto_apply;
         }
+        if std::mem::take(&mut self.settings.request_ntp_sync)
+            && let Some(ntp) = self.ntp.as_ref()
+        {
+            ntp.sync_now();
+        }
         if std::mem::take(&mut self.settings.request_apply) {
             self.update.request_apply();
         }
@@ -894,6 +908,9 @@ impl eframe::App for EewApp {
         if settings_changed {
             if let Err(e) = self.config.save() {
                 tracing::warn!("設定を保存できない: {e}");
+            }
+            if let Some(ntp) = self.ntp.as_mut() {
+                ntp.apply(&self.config.ntp);
             }
             // テストモードの時刻補正は、切り替えたらすぐ効かせる
             self.store.shift_times = (self.config.test_mode || self.replay) && self.clock.is_none();
